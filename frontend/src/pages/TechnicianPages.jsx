@@ -226,24 +226,28 @@ export function TechDashboardPage() {
 export function TechRequestsQueuePage() {
   const { refreshBadges } = useAuth();
   const [tab, setTab] = useState("all");
-  const [data, setData] = useState({ counts: { all: 0, borrow_issue: 0, quota: 0 }, items: [] });
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [rejectTarget, setRejectTarget] = useState(null);
   const [rejectReason, setRejectReason] = useState("");
   const [rejectMsg, setRejectMsg] = useState("");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
 
-  const load = useCallback((t = tab) => {
+  const load = useCallback((t = tab, updateBadges = false) => {
+    setLoading(true);
+    setError("");
     apiRequest(`/api/technician/requests?tab=${t}`)
       .then((res) => {
         setData(res);
-        refreshBadges();
+        if (updateBadges) refreshBadges();
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [tab, refreshBadges]);
 
   useEffect(() => {
-    load(tab);
+    load(tab, false);
   }, [tab, load]);
 
   const handleApprove = async (item) => {
@@ -252,7 +256,7 @@ export function TechRequestsQueuePage() {
     try {
       const res = await apiRequest(`/api/technician/requests/${item.kind}/${item.id}/approve`, { method: "POST" });
       setInfo(res.message);
-      load(tab);
+      load(tab, true);
     } catch (err) {
       setError(err.message);
     }
@@ -270,23 +274,26 @@ export function TechRequestsQueuePage() {
       setRejectTarget(null);
       setRejectReason("");
       setRejectMsg("");
-      load(tab);
+      load(tab, true);
     } catch (err) {
       setError(err.message);
     }
   };
 
+  const counts = data?.counts;
+  const items = data?.items || [];
+
   return (
     <AppShell title="Requests Queue" screenNumber={12}>
       <div className="mb-4 flex flex-wrap gap-2">
         <button type="button" onClick={() => setTab("all")} className={tab === "all" ? "btn-primary text-xs" : "btn-secondary text-xs"}>
-          All ({data.counts.all})
+          All ({counts ? counts.all : "…"})
         </button>
         <button type="button" onClick={() => setTab("borrow_issue")} className={tab === "borrow_issue" ? "btn-primary text-xs" : "btn-secondary text-xs"}>
-          Borrow / Issue requests ({data.counts.borrow_issue})
+          Borrow / Issue requests ({counts ? counts.borrow_issue : "…"})
         </button>
         <button type="button" onClick={() => setTab("quota")} className={tab === "quota" ? "btn-primary text-xs" : "btn-secondary text-xs"}>
-          Course quota requests ({data.counts.quota})
+          Course quota requests ({counts ? counts.quota : "…"})
         </button>
       </div>
 
@@ -308,10 +315,12 @@ export function TechRequestsQueuePage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-line bg-white">
-            {data.items.length === 0 ? (
+            {loading ? (
+              <tr><td colSpan={8} className="px-4 py-6 text-center text-muted">Loading requests...</td></tr>
+            ) : items.length === 0 ? (
               <tr><td colSpan={8} className="px-4 py-6 text-center text-muted">No pending requests in this queue.</td></tr>
             ) : (
-              data.items.map((r) => (
+              items.map((r) => (
                 <tr key={`${r.kind}-${r.id}`} className="hover:bg-blue-50/40">
                   <td className="px-3 py-3 font-mono text-xs font-semibold">{r.code}</td>
                   <td className="px-3 py-3 font-medium">{r.requester_name}</td>
@@ -377,6 +386,7 @@ export function TechCheckoutPage() {
   const { refreshBadges } = useAuth();
   const [q, setQ] = useState("");
   const [queue, setQueue] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(null);
   const [serialInput, setSerialInput] = useState("");
   const [quantity, setQuantity] = useState(1);
@@ -385,10 +395,13 @@ export function TechCheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const loadQueue = useCallback((query = q) => {
+    setLoading(true);
+    setError("");
     const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
     apiRequest(`/api/checkout/queue${qs}`)
       .then((res) => setQueue(res.items || []))
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [q]);
 
   useEffect(() => {
@@ -493,7 +506,14 @@ export function TechCheckoutPage() {
                 max={selected.remaining_quantity}
                 className="input-field w-36"
                 value={quantity}
-                onChange={(e) => setQuantity(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setQuantity(val);
+                  const n = Number(val);
+                  if (selected?.item_type === "equipment" && selected.available_serials?.length && n > 0) {
+                    setSerialInput(selected.available_serials.slice(0, n).join(", "));
+                  }
+                }}
                 required
               />
               <p className="mt-1 text-xs text-muted">
@@ -539,7 +559,9 @@ export function TechCheckoutPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-line bg-white">
-            {queue.length === 0 ? (
+            {loading ? (
+              <tr><td colSpan={7} className="px-4 py-6 text-center text-muted">Loading approved requests...</td></tr>
+            ) : queue.length === 0 ? (
               <tr><td colSpan={7} className="px-4 py-6 text-center text-muted">No approved requests waiting for pick-up.</td></tr>
             ) : (
               queue.map((rec) => (
@@ -581,6 +603,7 @@ export function TechReturnPage() {
   const { refreshBadges } = useAuth();
   const [q, setQ] = useState("");
   const [activeLoans, setActiveLoans] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(null);
   const [quantity, setQuantity] = useState(1);
   const [condition, setCondition] = useState("Good");
@@ -589,10 +612,13 @@ export function TechReturnPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const loadActive = useCallback((query = q) => {
+    setLoading(true);
+    setError("");
     const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
     apiRequest(`/api/returns/active${qs}`)
       .then((res) => setActiveLoans(res.items || []))
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [q]);
 
   useEffect(() => {
@@ -720,7 +746,9 @@ export function TechReturnPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-line bg-white">
-            {activeLoans.length === 0 ? (
+            {loading ? (
+              <tr><td colSpan={6} className="px-4 py-6 text-center text-muted">Loading active loans...</td></tr>
+            ) : activeLoans.length === 0 ? (
               <tr><td colSpan={6} className="px-4 py-6 text-center text-muted">No active loans waiting for return.</td></tr>
             ) : (
               activeLoans.map((ln) => (
@@ -765,6 +793,7 @@ export function TechBorrowLogPage() {
   const [toDate, setToDate] = useState("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState({ items: [], total: 0, page: 1, total_pages: 1 });
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const buildParams = (targetPage = page) => {
@@ -777,10 +806,12 @@ export function TechBorrowLogPage() {
   };
 
   const load = useCallback((targetPage = page) => {
+    setLoading(true);
     setError("");
     apiRequest(`/api/borrow-log?${buildParams(targetPage).toString()}`)
       .then(setData)
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [q, statusFilter, fromDate, toDate, page]);
 
   useEffect(() => {
@@ -847,7 +878,9 @@ export function TechBorrowLogPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-line bg-white">
-            {data.items.length === 0 ? (
+            {loading ? (
+              <tr><td colSpan={9} className="px-4 py-6 text-center text-muted">Loading borrow log...</td></tr>
+            ) : data.items.length === 0 ? (
               <tr><td colSpan={9} className="px-4 py-6 text-center text-muted">No matching borrow records.</td></tr>
             ) : (
               data.items.map((ln) => (
@@ -887,7 +920,7 @@ export function TechBorrowLogPage() {
 // SCREEN 19: Alerts (New Requests, Overdue and Low Stock — Tech Only!)
 // =========================================================================
 export function TechAlertsPage() {
-  const { refreshBadges } = useAuth();
+  const { setBadgeCount } = useAuth();
   const [data, setData] = useState(null);
   const [info, setInfo] = useState("");
   const [error, setError] = useState("");
@@ -896,10 +929,10 @@ export function TechAlertsPage() {
     apiRequest("/api/alerts")
       .then((res) => {
         setData(res);
-        refreshBadges();
+        setBadgeCount(res.total_open_alerts || 0);
       })
       .catch((err) => setError(err.message));
-  }, [refreshBadges]);
+  }, [setBadgeCount]);
 
   useEffect(() => {
     load();

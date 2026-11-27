@@ -1010,10 +1010,7 @@ def export_borrow_log_csv(
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(["Loan", "Borrower", "Item", "Serial", "Qty", "Borrowed", "Due", "Returned", "Status", "Handled by"])
-        yield buf.getvalue()
-        for ln in loans:
-            buf.seek(0)
-            buf.truncate(0)
+        for idx, ln in enumerate(loans, start=1):
             writer.writerow([
                 ln.code,
                 f"{ln.borrower.full_name} ({ln.borrower.university_id})" if ln.borrower else "",
@@ -1026,7 +1023,13 @@ def export_borrow_log_csv(
                 ln.status,
                 ln.handler.full_name if ln.handler else "",
             ])
-            yield buf.getvalue()
+            if idx % 1000 == 0:
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate(0)
+        rem = buf.getvalue()
+        if rem:
+            yield rem
 
     return StreamingResponse(
         _stream(),

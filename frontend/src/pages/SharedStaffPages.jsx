@@ -16,6 +16,7 @@ export function InventoryManagementPage({ isAdmin = false }) {
 
   const [q, setQ] = useState("");
   const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [restockItem, setRestockItem] = useState(null);
   const [restockQty, setRestockQty] = useState(25);
   const [restockSerials, setRestockSerials] = useState("");
@@ -24,6 +25,8 @@ export function InventoryManagementPage({ isAdmin = false }) {
   const [info, setInfo] = useState("");
 
   const load = useCallback((query = q) => {
+    setLoading(true);
+    setError("");
     const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
     apiRequest(`/api/inventory${qs}`)
       .then((res) => {
@@ -35,7 +38,8 @@ export function InventoryManagementPage({ isAdmin = false }) {
           if (found) setRestockItem(found);
         }
       })
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [q, params]);
 
   useEffect(() => {
@@ -143,7 +147,9 @@ export function InventoryManagementPage({ isAdmin = false }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-line bg-white">
-            {items.length === 0 ? (
+            {loading ? (
+              <tr><td colSpan={6} className="px-4 py-6 text-center text-muted">Loading inventory...</td></tr>
+            ) : items.length === 0 ? (
               <tr><td colSpan={6} className="px-4 py-6 text-center text-muted">No inventory items found.</td></tr>
             ) : (
               items.map((it) => (
@@ -556,6 +562,7 @@ export function ReportsPage({ isAdmin = false }) {
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [report, setReport] = useState({ columns: [], rows: [], total: 0 });
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const buildParams = () => {
@@ -566,10 +573,12 @@ export function ReportsPage({ isAdmin = false }) {
   };
 
   const generate = useCallback(() => {
+    setLoading(true);
     setError("");
     apiRequest(`/api/reports?${buildParams().toString()}`)
       .then(setReport)
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [reportType, fromDate, toDate]);
 
   useEffect(() => {
@@ -621,7 +630,13 @@ export function ReportsPage({ isAdmin = false }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-line bg-white">
-            {report.rows.length === 0 ? (
+            {loading ? (
+              <tr>
+                <td colSpan={Math.max(1, report.columns.length)} className="px-4 py-6 text-center text-muted">
+                  Loading report...
+                </td>
+              </tr>
+            ) : report.rows.length === 0 ? (
               <tr>
                 <td colSpan={Math.max(1, report.columns.length)} className="px-4 py-6 text-center text-muted">
                   No records found for this report criteria.

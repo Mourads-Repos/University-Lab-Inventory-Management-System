@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import AppShell from "../components/AppShell";
 import StatusPill from "../components/StatusPill";
 import Modal from "../components/Modal";
-import { apiRequest } from "../api/client";
+import { apiRequest, todayLocalIso } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
 // =========================================================================
@@ -175,7 +175,7 @@ export function StudentItemRequestPage({ mode }) {
 
   const [item, setItem] = useState(null);
   const [quantity, setQuantity] = useState(1);
-  const [pickupDate, setPickupDate] = useState(new Date().toISOString().slice(0, 10));
+  const [pickupDate, setPickupDate] = useState(() => todayLocalIso(0));
   const [returnDate, setReturnDate] = useState("");
   const [coursePurpose, setCoursePurpose] = useState("");
   const [error, setError] = useState("");
@@ -191,9 +191,7 @@ export function StudentItemRequestPage({ mode }) {
           navigate(`/student/items/${id}/borrow`, { replace: true });
         }
         if (res.type === "equipment") {
-          const d = new Date();
-          d.setDate(d.getDate() + Math.min(res.effective_max_loan_days || 7, 7));
-          setReturnDate(d.toISOString().slice(0, 10));
+          setReturnDate(todayLocalIso(Math.min(res.effective_max_loan_days || 7, 7)));
         }
       })
       .catch((err) => setError(err.message));
@@ -358,15 +356,18 @@ export function StudentItemRequestPage({ mode }) {
 export function StudentLoansPage() {
   const [loans, setLoans] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     apiRequest("/api/loans/mine")
       .then((res) => setLoans(res.items || []))
+      .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, []);
 
   return (
     <AppShell title="My Loans" screenNumber={7}>
+      {error && <div className="mb-4 rounded-md border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800">{error}</div>}
       <div className="card overflow-x-auto">
         <table className="min-w-full divide-y divide-line text-sm">
           <thead className="bg-steel text-left text-white">
@@ -531,8 +532,10 @@ export function StudentRequestsPage() {
 
   const load = () => {
     setLoading(true);
+    setError("");
     apiRequest("/api/requests/mine")
       .then((res) => setRequests(res.items || []))
+      .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   };
 
@@ -652,38 +655,47 @@ export function StudentRequestsPage() {
 // SHARED NOTIFICATIONS COMPONENT (Screen 10 Student & Screen 25 Instructor)
 // =========================================================================
 export function NotificationsView({ isInstructor = false }) {
-  const { refreshBadges } = useAuth();
+  const { setBadgeCount } = useAuth();
   const navigate = useNavigate();
   const [filter, setFilter] = useState("all");
   const [items, setItems] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   const load = useCallback(async (f = filter) => {
     setLoading(true);
+    setError("");
     try {
       const res = await apiRequest(`/api/notifications?filter=${f}`);
       setItems(res.items || []);
-      setUnreadCount(res.unread_count || 0);
-      refreshBadges();
+      const unread = res.unread_count || 0;
+      setUnreadCount(unread);
+      setBadgeCount(unread);
+    } catch (err) {
+      setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [filter, refreshBadges]);
+  }, [filter, setBadgeCount]);
 
   useEffect(() => {
     load(filter);
-  }, [filter]);
+  }, [filter, load]);
 
   const handleMarkAll = async () => {
-    await apiRequest("/api/notifications/read-all", { method: "PUT" });
-    load(filter);
+    try {
+      await apiRequest("/api/notifications/read-all", { method: "PUT" });
+      load(filter);
+    } catch (err) {
+      setError(err.message);
+    }
   };
 
   const handleOpen = async (n) => {
     if (!n.is_read) {
       await apiRequest(`/api/notifications/${n.id}/read`, { method: "PUT" });
-      refreshBadges();
+      setBadgeCount((c) => Math.max(0, c - 1));
     }
     if (isInstructor) {
       navigate("/instructor/quotas");

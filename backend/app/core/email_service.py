@@ -1,25 +1,45 @@
 import logging
 import smtplib
+import sys
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from app import config
 
 logger = logging.getLogger("usi_bs.email")
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logger.addHandler(_handler)
+logger.setLevel(logging.INFO)
 
-# In-memory log of sent emails (helpful for local debugging & automated Pytest assertions)
+# In-memory log of sent emails (helpful for local dev outbox inspection & automated Pytest assertions)
 EMAIL_OUTBOX_LOG: list[dict] = []
 
 
-def send_email(to_email: str, subject: str, body: str) -> str:
+def is_smtp_configured() -> bool:
+    return bool(config.SMTP_HOST)
+
+
+def send_email_detailed(to_email: str, subject: str, body: str) -> tuple[str, str | None]:
     """
     Sends email via configured SMTP server (always active per SRS — never disabled).
-    If SMTP_HOST is empty, operates in safe local dev mode ('dev_logged').
-    If SMTP fails, logs the error and returns 'failed' without raising (NFR-02).
+    Supports STARTTLS (port 587) and implicit SSL (port 465 / SMTP_USE_SSL=true).
+    If SMTP_HOST is empty, operates in safe local dev mode ('dev_logged') and prints to stdout.
+    If SMTP fails, logs the error and returns ('failed', error_str) without raising (NFR-02).
     """
-    entry = {"to": to_email, "subject": subject, "body": body, "status": "dev_logged"}
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    entry = {
+        "sent_at": ts,
+        "to": to_email,
+        "subject": subject,
+        "body": body,
+        "status": "dev_logged",
+        "error": None,
+    }
     if not config.SMTP_HOST:
-        logger.info("[DEV EMAIL] To=%s | Subject=%s | Body=%s", to_email, subject, body)
+        logger.info("\n=== [DEV EMAIL OUTBOX] ===\nTo: %s\nSubject: %s\n%s\n==========================", to_email, subject, body)
         EMAIL_OUTBOX_LOG.append(entry)
-        return "dev_logged"
+        return "dev_logged", None
 
     msg = EmailMessage()
     msg["From"] = config.SMTP_FROM
@@ -28,18 +48,34 @@ def send_email(to_email: str, subject: str, body: str) -> str:
     msg.set_content(body)
 
     try:
-        with smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=10) as server:
-            if config.SMTP_USE_TLS:
-                server.starttls()
-            if config.SMTP_USER and config.SMTP_PASSWORD:
-                server.login(config.SMTP_USER, config.SMTP_PASSWORD)
-            server.send_message(msg)
+        use_ssl = config.SMTP_USE_SSL or config.SMTP_PORT == 465
+        if use_ssl:
+            with smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT, timeout=10) as server:
+                if config.SMTP_USER and config.SMTP_PASSWORD:
+                    server.login(config.SMTP_USER, config.SMTP_PASSWORD)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=10) as server:
+                server.ehlo()
+                if config.SMTP_USE_TLS:
+                    server.starttls()
+                    server.ehlo()
+                if config.SMTP_USER and config.SMTP_PASSWORD:
+                    server.login(config.SMTP_USER, config.SMTP_PASSWORD)
+                server.send_message(msg)
         entry["status"] = "sent"
         EMAIL_OUTBOX_LOG.append(entry)
-        return "sent"
+        logger.info("SMTP email sent to %s (%s)", to_email, subject)
+        return "sent", None
     except Exception as exc:
-        logger.error("SMTP delivery failed to %s (%s): %s", to_email, subject, exc)
+        err_msg = str(exc)
+        logger.error("SMTP delivery failed to %s (%s): %s", to_email, subject, err_msg)
         entry["status"] = "failed"
-        entry["error"] = str(exc)
+        entry["error"] = err_msg
         EMAIL_OUTBOX_LOG.append(entry)
-        return "failed"
+        return "failed", err_msg
+
+
+def send_email(to_email: str, subject: str, body: str) -> str:
+    status, _ = send_email_detailed(to_email, subject, body)
+    return status

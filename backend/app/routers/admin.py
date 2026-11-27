@@ -5,11 +5,13 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app import config
 from app.core.audit import write_audit
+from app.core.email_service import EMAIL_OUTBOX_LOG, is_smtp_configured
 from app.core.security import generate_temp_password, hash_password, require_roles
 from app.database import get_db
 from app.models import CourseQuota, Loan, Request, UniversityRecord, User, utcnow
-from app.services.notification_service import notify_user
+from app.services.notification_service import notify_user, notify_user_with_status
 from app.services.settings_service import get_settings
 
 router = APIRouter(prefix="/api/admin", tags=["6. User & System Administration"])
@@ -192,7 +194,7 @@ def create_user(
     db.refresh(user)
 
     # Always automatically email temporary password (FR-21; resilient to SMTP outage per NFR-02)
-    notify_user(
+    _, email_status, email_error = notify_user_with_status(
         db,
         user,
         notif_type="account_created",
@@ -204,9 +206,25 @@ def create_user(
         ),
         create_in_app=False,
     )
+    if email_status == "sent":
+        msg = f"Account created and temporary password emailed to {user.email}."
+    elif email_status == "dev_logged":
+        msg = (
+            f"Account created for {user.email}. SMTP is not configured in backend/.env — "
+            f"credentials were logged to the Dev Email Outbox (Temporary password: {temp_pwd})."
+        )
+    else:
+        msg = (
+            f"Account created for {user.email}, but SMTP delivery failed ({email_error}). "
+            f"The error was logged (Temporary password: {temp_pwd})."
+        )
     return {
         "user": _user_dict(user),
-        "message": "Account created and temporary password emailed to user.",
+        "email_status": email_status,
+        "smtp_configured": is_smtp_configured(),
+        "email_error": email_error,
+        "dev_temp_password": temp_pwd if email_status != "sent" else None,
+        "message": msg,
     }
 
 
@@ -301,7 +319,7 @@ def admin_reset_password(
     write_audit(db, admin, "Reset password", user.university_id, f"Admin reset temporary password for {user.full_name}")
     db.commit()
 
-    notify_user(
+    _, email_status, email_error = notify_user_with_status(
         db,
         user,
         notif_type="password_reset",
@@ -312,7 +330,24 @@ def admin_reset_password(
         ),
         create_in_app=False,
     )
-    return {"message": f"New temporary password generated and emailed to {user.email}."}
+    if email_status == "sent":
+        msg = f"New temporary password generated and emailed to {user.email}."
+    elif email_status == "dev_logged":
+        msg = (
+            f"Password reset for {user.email}. SMTP is not configured in backend/.env — "
+            f"logged to Dev Email Outbox (New temporary password: {new_temp})."
+        )
+    else:
+        msg = (
+            f"Password reset for {user.email}, but SMTP delivery failed ({email_error}). "
+            f"(New temporary password: {new_temp})."
+        )
+    return {
+        "message": msg,
+        "email_status": email_status,
+        "smtp_configured": is_smtp_configured(),
+        "dev_temp_password": new_temp if email_status != "sent" else None,
+    }
 
 
 @router.post("/users/import-roster/preview")
@@ -492,3 +527,19 @@ def update_settings(
     )
     db.commit()
     return {"message": "System settings saved.", "settings": read_settings(admin, db)}
+
+
+@router.get("/email-outbox")
+def get_email_outbox(
+    limit: int = Query(50, ge=1, le=200),
+    admin: User = Depends(require_roles("Administrator")),
+):
+    """Returns SMTP delivery status and recent email outbox records for troubleshooting & local dev."""
+    recent = list(reversed(EMAIL_OUTBOX_LOG[-limit:]))
+    return {
+        "smtp_configured": is_smtp_configured(),
+        "smtp_host": config.SMTP_HOST or None,
+        "smtp_port": config.SMTP_PORT,
+        "smtp_from": config.SMTP_FROM,
+        "items": recent,
+    }

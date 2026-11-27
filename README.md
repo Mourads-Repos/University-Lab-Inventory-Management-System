@@ -166,12 +166,18 @@ cd frontend
 npm run dev
 ```
 
-### Automated Test Suite & Coverage (`NFR-11`)
+### Automated Test Suite & Coverage (`NFR-11` — Ian Sommerville Ch. 8 Methodology)
 ```bash
 cd backend
 .venv\Scripts\python -m pytest -v --cov=app --cov-report=term-missing
 ```
-Verified result: **9/9 test suites passed** covering all 17 use cases (`UC-01`–`UC-17`), concurrent approval ACID safety (`NFR-01`), SMTP outage resilience (`NFR-02`), catalog search (`≤ 0.5s`, `NFR-04`), 10,000-row Audit Log CSV export (`≤ 3.0s`, `NFR-05`), bcrypt hashing (`NFR-12`), 4-role RBAC matrix (`NFR-13`), immutable Audit Log (`NFR-14`), and **86% total backend code coverage** (`≥ 80%`, `NFR-11`).
+Verified result: **19/19 test suites passed** (including unit tests, equivalence partitioning & boundary value analysis, component state-transition tests, all 17 use cases `UC-01`–`UC-17`, ACID concurrency `NFR-01`, SMTP STARTTLS/SSL/outage resilience `NFR-02`, catalog search & `/api/alerts` performance `NFR-04`, 10,000-row Audit Log CSV export `NFR-05`, bcrypt `NFR-12`, 4-role RBAC matrix `NFR-13`, immutable Audit Log `NFR-14`, and bug regression tests) with **88% total backend code coverage** (`≥ 80%`, `NFR-11`).
+
+### Configuring Real Email Delivery (SMTP)
+By default, USI-BS runs in **Local Dev Email Outbox** mode (emails are logged to the backend console and visible under **Admin → Users → Email outbox**). To send real emails (e.g., via Gmail App Password, Outlook, or Mailtrap):
+1. Copy `backend/.env.example` to `backend/.env`.
+2. Fill in `SMTP_HOST`, `SMTP_PORT` (`587` for STARTTLS or `465` for SSL), `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM`.
+3. Restart Uvicorn.
 
 ### Database Backup & Restore Utility (`NFR-03`)
 ```bash

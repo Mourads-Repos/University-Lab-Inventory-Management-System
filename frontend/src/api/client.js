@@ -9,6 +9,15 @@ export function setToken(token) {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
+export function todayLocalIso(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export async function apiRequest(path, options = {}) {
   const token = getToken();
   const headers = { ...(options.headers || {}) };
@@ -29,7 +38,9 @@ export async function apiRequest(path, options = {}) {
         const j = await res.json();
         msg = typeof j.detail === "string" ? j.detail : j.detail?.message || msg;
       } catch {}
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
     }
     return res;
   }
@@ -38,11 +49,9 @@ export async function apiRequest(path, options = {}) {
   const data = contentType.includes("application/json") ? await res.json() : await res.text();
 
   if (!res.ok) {
-    if (res.status === 401 && path !== "/api/auth/login") {
+    if (res.status === 401 && path !== "/api/auth/login" && token) {
       setToken(null);
-      if (window.location.pathname !== "/login") {
-        window.location.href = "/login";
-      }
+      window.dispatchEvent(new Event("usi_bs_unauthorized"));
     }
     const detail = data?.detail;
     const message =

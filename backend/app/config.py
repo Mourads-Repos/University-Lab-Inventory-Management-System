@@ -19,6 +19,7 @@ SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip()
 SMTP_FROM = os.getenv("SMTP_FROM", "stockroom@university.edu").strip()
 SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() in ("1", "true", "yes")
+SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", "false").lower() in ("1", "true", "yes") or SMTP_PORT == 465
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MB (NFR-14)
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}

@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import AppShell from "../components/AppShell";
 import StatusPill from "../components/StatusPill";
 import Modal from "../components/Modal";
-import { apiRequest } from "../api/client";
+import { apiRequest, todayLocalIso } from "../api/client";
 
 // =========================================================================
 // SCREEN 21: Instructor Catalog Search
@@ -192,12 +192,8 @@ export function InstructorQuotaRequestPage() {
   const [course, setCourse] = useState("");
   const [itemId, setItemId] = useState(params.get("item_id") || "");
   const [quantity, setQuantity] = useState(10);
-  const [neededFrom, setNeededFrom] = useState(new Date().toISOString().slice(0, 10));
-  const [neededUntil, setNeededUntil] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 14);
-    return d.toISOString().slice(0, 10);
-  });
+  const [neededFrom, setNeededFrom] = useState(() => todayLocalIso(0));
+  const [neededUntil, setNeededUntil] = useState(() => todayLocalIso(14));
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -325,8 +321,10 @@ export function InstructorQuotasPage() {
 
   const load = () => {
     setLoading(true);
+    setError("");
     apiRequest("/api/quotas/mine")
       .then((res) => setQuotas(res.items || []))
+      .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   };
 

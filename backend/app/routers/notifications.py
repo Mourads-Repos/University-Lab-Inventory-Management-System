@@ -1,15 +1,57 @@
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.security import require_roles
 from app.database import get_db
-from app.models import CourseQuota, Item, Loan, Notification, Request, User, utcnow
+from app.models import CourseQuota, EquipmentUnit, Item, Loan, Notification, Request, User, utcnow
 from app.services.notification_service import notify_user
 from app.services.settings_service import get_settings
-from app.services.stock_helpers import compute_item_stock
 
 router = APIRouter(prefix="/api", tags=["4. Notifications & Operational Alerts"])
+
+
+def _compute_low_stock_fast(db: Session, default_threshold: int) -> list[dict]:
+    """
+    Fast SQL-aggregated low-stock check (2 lightweight queries instead of hydrating all EquipmentUnit objects).
+    """
+    avail_unit_counts = dict(
+        db.query(EquipmentUnit.item_id, func.count(EquipmentUnit.id))
+        .filter(EquipmentUnit.is_removed == False, EquipmentUnit.status == "Available")
+        .group_by(EquipmentUnit.item_id)
+        .all()
+    )
+    items = (
+        db.query(
+            Item.id,
+            Item.name,
+            Item.type,
+            Item.quantity,
+            Item.reserved_quantity,
+            Item.min_threshold,
+        )
+        .filter(Item.is_removed == False)
+        .all()
+    )
+    low_stock_list = []
+    for item_id, name, item_type, qty, reserved_qty, min_thresh in items:
+        eff_threshold = min_thresh if min_thresh is not None else default_threshold
+        if item_type == "consumable":
+            available = max(0, (qty or 0) - (reserved_qty or 0))
+        else:
+            phys_avail = avail_unit_counts.get(item_id, 0)
+            available = max(0, phys_avail - (reserved_qty or 0))
+        if available < eff_threshold:
+            low_stock_list.append({
+                "item_id": item_id,
+                "name": name,
+                "type": item_type,
+                "available": available,
+                "min_threshold": eff_threshold,
+                "status_label": "Low stock",
+            })
+    return low_stock_list
 
 
 # -------------------- STUDENT & INSTRUCTOR NOTIFICATIONS (Screens 10 & 25) --------------------
@@ -79,6 +121,24 @@ def mark_all_notifications_read(
 
 # -------------------- TECHNICIAN OPERATIONAL ALERTS (Screen 19; Admin gets 403!) --------------------
 
+@router.get("/alerts/count")
+def get_technician_alerts_count(
+    tech: User = Depends(require_roles("Technician")),
+    db: Session = Depends(get_db),
+):
+    """Lightweight badge-count endpoint for navigation bar."""
+    settings = get_settings(db)
+    pending_total = (
+        db.query(func.count(Request.id)).filter(Request.status == "Pending").scalar() or 0
+    ) + (
+        db.query(func.count(CourseQuota.id)).filter(CourseQuota.status == "Pending").scalar() or 0
+    )
+    overdue_count = db.query(func.count(Loan.id)).filter(Loan.status == "Overdue").scalar() or 0
+    low_stock_count = len(_compute_low_stock_fast(db, settings.default_low_stock_threshold))
+    total_open_alerts = (1 if pending_total > 0 else 0) + overdue_count + low_stock_count
+    return {"total_open_alerts": total_open_alerts}
+
+
 @router.get("/alerts")
 def get_technician_alerts(
     tech: User = Depends(require_roles("Technician")),
@@ -87,8 +147,8 @@ def get_technician_alerts(
     today = date.today()
     settings = get_settings(db)
 
-    pending_borrow_issue = db.query(Request).filter(Request.status == "Pending").count()
-    pending_quotas = db.query(CourseQuota).filter(CourseQuota.status == "Pending").count()
+    pending_borrow_issue = db.query(func.count(Request.id)).filter(Request.status == "Pending").scalar() or 0
+    pending_quotas = db.query(func.count(CourseQuota.id)).filter(CourseQuota.status == "Pending").scalar() or 0
     pending_total = pending_borrow_issue + pending_quotas
 
     overdue_loans = (
@@ -112,19 +172,7 @@ def get_technician_alerts(
             "days_late": days_late,
         })
 
-    all_items = db.query(Item).options(joinedload(Item.units)).filter(Item.is_removed == False).all()
-    low_stock_list = []
-    for it in all_items:
-        st = compute_item_stock(db, it, settings)
-        if st["is_low_stock"]:
-            low_stock_list.append({
-                "item_id": it.id,
-                "name": it.name,
-                "type": it.type,
-                "available": st["available"],
-                "min_threshold": st["min_threshold"],
-                "status_label": "Low stock",
-            })
+    low_stock_list = _compute_low_stock_fast(db, settings.default_low_stock_threshold)
 
     new_req_alert_count = 1 if pending_total > 0 else 0
     total_open_alerts = new_req_alert_count + len(overdue_list) + len(low_stock_list)

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import AppShell from "../components/AppShell";
 import StatusPill from "../components/StatusPill";
 import Modal from "../components/Modal";
@@ -9,25 +9,43 @@ import { apiRequest, downloadCsv } from "../api/client";
 // SCREEN 26: Admin: User Management (+ Import Roster CSV modal)
 // =========================================================================
 export function AdminUsersPage() {
+  const location = useLocation();
   const [q, setQ] = useState("");
   const [role, setRole] = useState("All");
   const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [info, setInfo] = useState(location.state?.info || "");
 
   // Import Roster modal state
   const [importOpen, setImportOpen] = useState(false);
   const [preview, setPreview] = useState(null);
   const [createAccounts, setCreateAccounts] = useState(true);
 
+  // Email Outbox modal state (for verifying SMTP delivery & local dev credentials)
+  const [outboxOpen, setOutboxOpen] = useState(false);
+  const [outboxData, setOutboxData] = useState(null);
+
   const load = useCallback((search = q, r = role) => {
+    setLoading(true);
+    setError("");
     const p = new URLSearchParams();
     if (search.trim()) p.set("q", search.trim());
     if (r !== "All") p.set("role", r);
     apiRequest(`/api/admin/users?${p.toString()}`)
       .then((res) => setUsers(res.items || []))
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [q, role]);
+
+  const openOutbox = async () => {
+    setOutboxOpen(true);
+    try {
+      setOutboxData(await apiRequest("/api/admin/email-outbox"));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
 
   useEffect(() => {
     load("", "All");
@@ -118,7 +136,10 @@ export function AdminUsersPage() {
           <option value="Technician">Technician</option>
           <option value="Administrator">Administrator</option>
         </select>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap gap-2">
+          <button type="button" onClick={openOutbox} className="btn-secondary">
+            Email outbox
+          </button>
           <button type="button" onClick={() => setImportOpen(true)} className="btn-secondary">
             Import roster
           </button>
@@ -143,7 +164,12 @@ export function AdminUsersPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-line bg-white">
-            {users.map((u) => (
+            {loading ? (
+              <tr><td colSpan={5} className="px-4 py-6 text-center text-muted">Loading users...</td></tr>
+            ) : users.length === 0 ? (
+              <tr><td colSpan={5} className="px-4 py-6 text-center text-muted">No users match your search.</td></tr>
+            ) : (
+              users.map((u) => (
               <tr key={u.id} className="hover:bg-blue-50/40">
                 <td className="px-4 py-3 font-medium text-ink">
                   {u.full_name}
@@ -166,7 +192,8 @@ export function AdminUsersPage() {
                   </div>
                 </td>
               </tr>
-            ))}
+            ))
+            )}
           </tbody>
         </table>
       </div>
@@ -217,6 +244,45 @@ export function AdminUsersPage() {
             </button>
           </div>
         </div>
+      </Modal>
+
+      <Modal open={outboxOpen} title="Email Delivery Status & Recent Outbox" onClose={() => setOutboxOpen(false)}>
+        {!outboxData ? (
+          <p className="text-sm text-muted">Loading email outbox...</p>
+        ) : (
+          <div className="space-y-4 text-sm">
+            <div className={`rounded-md border p-3 text-xs ${outboxData.smtp_configured ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
+              {outboxData.smtp_configured ? (
+                <>
+                  <strong>Real SMTP active:</strong> {outboxData.smtp_host}:{outboxData.smtp_port} (From: {outboxData.smtp_from})
+                </>
+              ) : (
+                <>
+                  <strong>Local Dev Outbox mode:</strong> <code>SMTP_HOST</code> is not set in <code>backend/.env</code>. Emails are captured here and printed to the backend console. Set <code>SMTP_HOST</code>, <code>SMTP_USER</code>, and <code>SMTP_PASSWORD</code> in <code>backend/.env</code> and restart Uvicorn to deliver real emails.
+                </>
+              )}
+            </div>
+            {outboxData.items.length === 0 ? (
+              <p className="text-center text-muted">No emails sent yet in this server session.</p>
+            ) : (
+              <div className="max-h-72 space-y-2 overflow-y-auto">
+                {outboxData.items.map((m, idx) => (
+                  <div key={idx} className="rounded border border-line bg-canvas p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2 font-semibold text-navy">
+                      <span>To: {m.to}</span>
+                      <span className={m.status === "sent" ? "text-emerald-700" : m.status === "failed" ? "text-red-700" : "text-amber-700"}>
+                        {m.status}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 font-medium text-ink">{m.subject}</div>
+                    <pre className="mt-1 whitespace-pre-wrap font-sans text-muted">{m.body}</pre>
+                    {m.error && <div className="mt-1 text-red-700">Error: {m.error}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
     </AppShell>
   );
@@ -284,13 +350,14 @@ export function AdminCreateEditUserPage() {
     setError("");
     setSubmitting(true);
     try {
+      let res;
       if (isEdit) {
-        await apiRequest(`/api/admin/users/${id}`, {
+        res = await apiRequest(`/api/admin/users/${id}`, {
           method: "PUT",
           body: { university_id: universityId.trim(), full_name: fullName.trim(), email: email.trim(), role, status },
         });
       } else {
-        await apiRequest("/api/admin/users", {
+        res = await apiRequest("/api/admin/users", {
           method: "POST",
           body: {
             university_id: universityId.trim(),
@@ -302,7 +369,7 @@ export function AdminCreateEditUserPage() {
           },
         });
       }
-      navigate("/admin/users");
+      navigate("/admin/users", { state: { info: res?.message || "Account saved." } });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -405,6 +472,7 @@ export function AdminCreateEditUserPage() {
 // =========================================================================
 export function AdminCategoriesPage() {
   const [cats, setCats] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState(null);
   const [modalMode, setModalMode] = useState(null); // add, rename, move
   const [catName, setCatName] = useState("");
@@ -413,9 +481,11 @@ export function AdminCategoriesPage() {
   const [info, setInfo] = useState("");
 
   const load = () => {
+    setLoading(true);
     apiRequest("/api/categories")
       .then((res) => setCats(res.items || []))
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
@@ -524,7 +594,12 @@ export function AdminCategoriesPage() {
         <div className="card p-5 md:col-span-2">
           <h2 className="mb-3 text-base font-bold text-navy">Category hierarchy</h2>
           <div className="divide-y divide-line">
-            {rows.map((c) => (
+            {loading ? (
+              <p className="px-3 py-4 text-sm text-muted">Loading categories...</p>
+            ) : rows.length === 0 ? (
+              <p className="px-3 py-4 text-sm text-muted">No categories created yet.</p>
+            ) : (
+              rows.map((c) => (
               <button
                 key={c.id}
                 type="button"
@@ -537,7 +612,8 @@ export function AdminCategoriesPage() {
                 <span>{c.depth === 0 ? "▾ " : "• "}{c.name}</span>
                 <span className="text-xs text-muted">{c.item_count} items</span>
               </button>
-            ))}
+            ))
+            )}
           </div>
         </div>
         <div className="text-sm text-muted">
@@ -696,6 +772,7 @@ export function AdminAuditLogPage() {
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [data, setData] = useState({ actions: [], items: [], total: 0 });
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const buildParams = () => {
@@ -708,10 +785,12 @@ export function AdminAuditLogPage() {
   };
 
   const load = useCallback(() => {
+    setLoading(true);
     setError("");
     apiRequest(`/api/audit-log?${buildParams().toString()}`)
       .then(setData)
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [userQ, action, fromDate, toDate]);
 
   useEffect(() => {
@@ -769,7 +848,9 @@ export function AdminAuditLogPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-line bg-white">
-            {data.items.length === 0 ? (
+            {loading ? (
+              <tr><td colSpan={5} className="px-4 py-6 text-center text-muted">Loading audit log...</td></tr>
+            ) : data.items.length === 0 ? (
               <tr><td colSpan={5} className="px-4 py-6 text-center text-muted">No matching audit entries found.</td></tr>
             ) : (
               data.items.map((e) => (
